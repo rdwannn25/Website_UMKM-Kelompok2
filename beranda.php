@@ -1,3 +1,71 @@
+<?php
+require_once 'koneksi.php';
+
+function formatNamaTenant($slug) {
+    $map = [
+        'kedai-mbak-e'   => 'Kedai Mbak E',
+        'kantin-gudeg'   => 'Kantin Gudeg',
+        'jajan-di-teteh' => 'Jajan di Teteh'
+    ];
+    return $map[$slug] ?? ucwords(str_replace('-', ' ', $slug));
+}
+
+// 1. Hitung Total Produk dari tabel produk
+$total_produk = (int) (mysqli_fetch_assoc(mysqli_query($koneksi, "SELECT COUNT(*) AS total FROM produk"))['total'] ?? 0);
+
+// 2. Deteksi nama kolom pada tabel penjualan agar aman dari perbedaan struktur tabel
+$kolom_penjualan = [];
+$res_kolom = mysqli_query($koneksi, "SHOW COLUMNS FROM penjualan");
+if ($res_kolom) {
+    while ($col = mysqli_fetch_assoc($res_kolom)) {
+        $kolom_penjualan[] = $col['Field'];
+    }
+}
+
+$col_nama   = in_array('nama_produk', $kolom_penjualan) ? 'nama_produk' : (in_array('produk', $kolom_penjualan) ? 'produk' : '');
+$col_tenant = in_array('tenant', $kolom_penjualan) ? 'tenant' : (in_array('kategori', $kolom_penjualan) ? 'kategori' : '');
+$col_bulan  = in_array('bulan', $kolom_penjualan) ? 'bulan' : '';
+
+// 3. Ambil ringkasan statistik penjualan & pesanan
+$stat_jual = mysqli_fetch_assoc(mysqli_query($koneksi, "SELECT COUNT(*) AS jml_baris, COALESCE(SUM(jumlah_terjual), 0) AS total_terjual, COALESCE(SUM(total_pendapatan), 0) AS total_omzet FROM penjualan"));
+$jml_pesanan_aktif = (int) (mysqli_fetch_assoc(mysqli_query($koneksi, "SELECT COUNT(*) AS total FROM pesanan WHERE status_pesanan != 'Dibatalkan'"))['total'] ?? 0);
+
+$total_produk_terjual = (int) ($stat_jual['total_terjual'] ?? 0);
+$total_transaksi      = (int) ($stat_jual['jml_baris'] ?? 0) + $jml_pesanan_aktif;
+$total_pendapatan_all = (int) ($stat_jual['total_omzet'] ?? 0);
+
+// 4. Data Tabel Penjualan Produk
+$data_tabel_penjualan = [];
+if ($col_nama !== '') {
+    $select_tenant = $col_tenant !== '' ? "$col_tenant AS tenant_nama" : "'UMKM Lokal' AS tenant_nama";
+    $group_tenant  = $col_tenant !== '' ? ", $col_tenant" : "";
+    $q_tabel = mysqli_query($koneksi, "SELECT $col_nama AS produk_nama, $select_tenant, SUM(jumlah_terjual) AS qty_terjual, SUM(total_pendapatan) AS pendapatan FROM penjualan GROUP BY $col_nama $group_tenant ORDER BY qty_terjual DESC");
+    if ($q_tabel) {
+        while ($r = mysqli_fetch_assoc($q_tabel)) {
+            $data_tabel_penjualan[] = $r;
+        }
+    }
+}
+
+// 5. Data Grafik Penjualan 7 Bulan Terakhir
+$daftar_bulan_7 = ['Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+$map_bulanan    = array_fill_keys($daftar_bulan_7, 0);
+
+if ($col_bulan !== '') {
+    $q_grafik = mysqli_query($koneksi, "SELECT $col_bulan AS bln, SUM(jumlah_terjual) AS qty FROM penjualan GROUP BY $col_bulan");
+    if ($q_grafik) {
+        while ($g = mysqli_fetch_assoc($q_grafik)) {
+            $nama_bln = ucfirst(strtolower(trim($g['bln'])));
+            if (array_key_exists($nama_bln, $map_bulanan)) {
+                $map_bulanan[$nama_bln] = (int) $g['qty'];
+            }
+        }
+    }
+}
+
+$label_bulan_chart = array_keys($map_bulanan);
+$data_qty_chart    = array_values($map_bulanan);
+?>
 <!DOCTYPE html>
 <html lang="id">
 <head>
@@ -6,12 +74,10 @@
     <title>UMKM Digital Hub - Beranda</title>
 
     <!-- Bootstrap CSS Lokal Versi 5.3.3 -->
-
     <link rel="stylesheet" href="Asset/css/bootstrap.min.css">
     <link rel="stylesheet" href="Asset/css/bootstrap-icons.min.css">
 
     <!-- Highcharts Lokal Versi 12.4.0 -->
-
     <script src="Asset/js/highcharts.js"></script>
 
     <style>
@@ -181,11 +247,11 @@
                 <div class="col-md-7">
                     <h1>Selamat Datang di KantinSehati</h1>
                     <p class="mt-3">
-                        Lapar di sela-sela aktivitas? 
-                        Temukan berbagai pilihan makanan dan minuman favorit di sini. 
+                        Lapar di sela-sela aktivitas?
+                        Temukan berbagai pilihan makanan dan minuman favorit di sini.
                         Praktis, lezat, dan pastinya mendukung UMKM lokal!
                     </p>
-                    <a href="kategori.html" class="btn btn-success mt-2">
+                    <a href="kategori.php" class="btn btn-success mt-2">
                         Jelajahi Produk
                     </a>
                 </div>
@@ -200,12 +266,10 @@
     </section>
 
     <!-- DASHBOARD STATISTIK -->
-
     <section class="statistics">
         <div class="container">
 
             <!-- JUDUL -->
-
             <div class="text-center mb-4">
                 <h2 class="section-title">
                     Statistik KantinSehati
@@ -216,40 +280,36 @@
             </div>
 
             <!-- KARTU STATISTIK -->
-
             <div class="row g-4 mb-4">
                 <div class="col-md-4">
                     <div class="stat-card">
                         <p class="stat-label">Produk Terjual</p>
-                        <h3 id="totalProdukTerjual">0</h3>
+                        <h3 id="totalProdukTerjual"><?= number_format($total_produk_terjual, 0, ',', '.') ?></h3>
                     </div>
                 </div>
                 <div class="col-md-4">
                     <div class="stat-card">
                         <p class="stat-label">Total Produk</p>
-                        <h3>10</h3>
+                        <h3><?= number_format($total_produk, 0, ',', '.') ?></h3>
                     </div>
                 </div>
                 <div class="col-md-4">
                     <div class="stat-card">
                         <p class="stat-label">Total Transaksi</p>
-                        <h3 id="totalTransaksi">0</h3>
+                        <h3 id="totalTransaksi"><?= number_format($total_transaksi, 0, ',', '.') ?></h3>
                     </div>
                 </div>
             </div>
 
             <!-- GRAFIK PENJUALAN -->
-
             <div class="dashboard-card mb-4">
                 <h5>
                     Grafik Penjualan Produk
                 </h5>
                 <div id="salesChart" style="height: 350px;"></div>
-                <p id="salesStatus" class="text-danger mb-0" role="status" hidden></p>
             </div>
 
             <!-- TABEL DATA PENJUALAN -->
-
             <div class="dashboard-card">
                 <h5>
                     Data Penjualan Produk
@@ -265,14 +325,33 @@
                                 <th>Total Pendapatan</th>
                             </tr>
                         </thead>
-                        <tbody id="salesTableBody"></tbody>
+                        <tbody id="salesTableBody">
+                            <?php if (empty($data_tabel_penjualan)): ?>
+                                <tr>
+                                    <td colspan="5" class="text-center text-muted">
+                                        Belum ada penjualan. Pesanan yang dikonfirmasi akan muncul di sini.
+                                    </td>
+                                </tr>
+                            <?php else: ?>
+                                <?php $no = 1; ?>
+                                <?php foreach ($data_tabel_penjualan as $item): ?>
+                                    <tr>
+                                        <td><?= $no++ ?></td>
+                                        <td><?= htmlspecialchars($item['produk_nama']) ?></td>
+                                        <td><?= htmlspecialchars(formatNamaTenant($item['tenant_nama'])) ?></td>
+                                        <td><?= number_format((int) $item['qty_terjual'], 0, ',', '.') ?></td>
+                                        <td>Rp<?= number_format((int) $item['pendapatan'], 0, ',', '.') ?></td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            <?php endif; ?>
+                        </tbody>
                         <tfoot>
                             <tr class="fw-bold">
                                 <td colspan="3" class="text-end">
                                     Total
                                 </td>
-                                <td id="totalProdukTabel">0</td>
-                                <td id="totalPendapatan">Rp0</td>
+                                <td id="totalProdukTabel"><?= number_format($total_produk_terjual, 0, ',', '.') ?></td>
+                                <td id="totalPendapatan">Rp<?= number_format($total_pendapatan_all, 0, ',', '.') ?></td>
                             </tr>
                         </tfoot>
                     </table>
@@ -282,11 +361,9 @@
     </section>
 
     <!-- FOOTER -->
-
     <div id="footer-container"></div>
 
     <!-- TOMBOL FAQ -->
-
     <a
         href="Faq.html"
         class="faq-button"
@@ -296,10 +373,9 @@
     </a>
 
     <!-- Bootstrap JS Lokal Versi 5.3.3 -->
-
     <script src="Asset/js/bootstrap.bundle.min.js"></script>
 
-<!-- JAVASCRIPT -->
+    <!-- JAVASCRIPT -->
     <script>
         // MEMANGGIL HEADER
         fetch("header.html")
@@ -331,186 +407,33 @@
                 console.error("Footer gagal dimuat:", error);
             });
 
-        const SALES_KEY = "umkmSales";
-        const namaBulan = new Intl.DateTimeFormat("id-ID", { month: "long" });
-        const formatAngka = nilai => Number(nilai).toLocaleString("id-ID");
-        const formatRupiah = nilai => "Rp" + formatAngka(nilai);
-        const salesStatus = document.getElementById("salesStatus");
-        let salesChart = null;
-
-        function bacaPenjualan() {
-            const data = localStorage.getItem(SALES_KEY);
-            if (!data) return [];
-
-            const penjualan = JSON.parse(data);
-            if (!Array.isArray(penjualan)) {
-                throw new Error("Data penjualan tidak valid.");
-            }
-
-            penjualan.forEach(pesanan => {
-                if (
-                    !pesanan ||
-                    !Number.isFinite(Date.parse(pesanan.createdAt)) ||
-                    !Array.isArray(pesanan.items)
-                ) {
-                    throw new Error("Format riwayat penjualan tidak valid.");
-                }
-
-                pesanan.items.forEach(item => {
-                    if (
-                        !item ||
-                        !item.name ||
-                        !Number.isFinite(Number(item.price)) ||
-                        !Number.isFinite(Number(item.qty)) ||
-                        Number(item.qty) < 1
-                    ) {
-                        throw new Error("Detail produk pada riwayat penjualan tidak valid.");
-                    }
-                });
+        // RENDER GRAFIK PENJUALAN DARI DATABASE
+        if (typeof Highcharts !== "undefined") {
+            Highcharts.chart("salesChart", {
+                chart: { type: "column", backgroundColor: "transparent" },
+                title: { text: null },
+                subtitle: {
+                    text: "Jumlah produk dari pesanan yang dikonfirmasi selama 7 bulan terakhir",
+                },
+                xAxis: {
+                    categories: <?= json_encode($label_bulan_chart) ?>,
+                    crosshair: true,
+                },
+                yAxis: { min: 0, title: { text: "Jumlah Produk Terjual" } },
+                tooltip: { valueSuffix: " produk" },
+                plotOptions: {
+                    column: { borderRadius: 5, pointPadding: 0.2, borderWidth: 0 },
+                },
+                series: [
+                    {
+                        name: "Produk Terjual",
+                        data: <?= json_encode($data_qty_chart) ?>,
+                        color: "#198754",
+                    },
+                ],
+                credits: { enabled: false },
             });
-
-            return penjualan;
         }
-
-        function perbaruiDashboard() {
-            try {
-                const penjualan = bacaPenjualan();
-                const bulan = [];
-                const totalBulanan = new Map();
-                const ringkasanProduk = new Map();
-                let jumlahProdukTerjual = 0;
-                let totalPendapatan = 0;
-
-                for (let offset = 6; offset >= 0; offset--) {
-                    const tanggal = new Date();
-                    tanggal.setDate(1);
-                    tanggal.setMonth(tanggal.getMonth() - offset);
-                    const kunci =
-                        tanggal.getFullYear() +
-                        "-" +
-                        String(tanggal.getMonth() + 1).padStart(2, "0");
-
-                    bulan.push({ key: kunci, label: namaBulan.format(tanggal) });
-                    totalBulanan.set(kunci, 0);
-                }
-
-                penjualan.forEach(pesanan => {
-                    const tanggal = new Date(pesanan.createdAt);
-                    const kunciBulan =
-                        tanggal.getFullYear() +
-                        "-" +
-                        String(tanggal.getMonth() + 1).padStart(2, "0");
-
-                    pesanan.items.forEach(item => {
-                        const qty = Number(item.qty);
-                        const harga = Number(item.price);
-                        const kunciProduk = [
-                            item.id,
-                            item.name,
-                            item.store || "UMKM Lokal",
-                        ].join("|");
-                        const ringkasan = ringkasanProduk.get(kunciProduk) || {
-                            name: item.name,
-                            store: item.store || "UMKM Lokal",
-                            qty: 0,
-                            revenue: 0,
-                        };
-
-                        ringkasan.qty += qty;
-                        ringkasan.revenue += qty * harga;
-                        ringkasanProduk.set(kunciProduk, ringkasan);
-                        jumlahProdukTerjual += qty;
-                        totalPendapatan += qty * harga;
-
-                        if (totalBulanan.has(kunciBulan)) {
-                            totalBulanan.set(kunciBulan, totalBulanan.get(kunciBulan) + qty);
-                        }
-                    });
-                });
-
-                document.getElementById("totalProdukTerjual").textContent =
-                    formatAngka(jumlahProdukTerjual);
-                document.getElementById("totalTransaksi").textContent =
-                    formatAngka(penjualan.length);
-                document.getElementById("totalProdukTabel").textContent =
-                    formatAngka(jumlahProdukTerjual);
-                document.getElementById("totalPendapatan").textContent =
-                    formatRupiah(totalPendapatan);
-
-                const tbody = document.getElementById("salesTableBody");
-                tbody.replaceChildren();
-
-                if (ringkasanProduk.size === 0) {
-                    const barisKosong = document.createElement("tr");
-                    const pesanKosong = document.createElement("td");
-                    pesanKosong.colSpan = 5;
-                    pesanKosong.className = "text-center text-muted";
-                    pesanKosong.textContent =
-                        "Belum ada penjualan. Pesanan yang dikonfirmasi akan muncul di sini.";
-                    barisKosong.append(pesanKosong);
-                    tbody.append(barisKosong);
-                } else {
-                    Array.from(ringkasanProduk.values()).forEach((item, index) => {
-                        const baris = document.createElement("tr");
-                        const nilaiKolom = [
-                            index + 1,
-                            item.name,
-                            item.store,
-                            formatAngka(item.qty),
-                            formatRupiah(item.revenue),
-                        ];
-
-                        nilaiKolom.forEach(nilai => {
-                            const kolom = document.createElement("td");
-                            kolom.textContent = String(nilai);
-                            baris.append(kolom);
-                        });
-                        tbody.append(baris);
-                    });
-                }
-
-                if (!salesChart) {
-                    salesChart = Highcharts.chart("salesChart", {
-                        chart: { type: "column", backgroundColor: "transparent" },
-                        title: { text: null },
-                        subtitle: {
-                            text: "Jumlah produk dari pesanan yang dikonfirmasi selama 7 bulan terakhir",
-                        },
-                        xAxis: {
-                            categories: bulan.map(item => item.label),
-                            crosshair: true,
-                        },
-                        yAxis: { min: 0, title: { text: "Jumlah Produk Terjual" } },
-                        tooltip: { valueSuffix: " produk" },
-                        plotOptions: {
-                            column: { borderRadius: 5, pointPadding: 0.2, borderWidth: 0 },
-                        },
-                        series: [
-                            {
-                                name: "Produk Terjual",
-                                data: bulan.map(item => totalBulanan.get(item.key)),
-                                color: "#198754",
-                            },
-                        ],
-                        credits: { enabled: false },
-                    });
-                } else {
-                    salesChart.xAxis[0].setCategories(bulan.map(item => item.label), false);
-                    salesChart.series[0].setData(bulan.map(item => totalBulanan.get(item.key)), true);
-                }
-
-                salesStatus.hidden = true;
-                salesStatus.textContent = "";
-            } catch (error) {
-                salesStatus.textContent = "Data penjualan gagal dimuat: " + error.message;
-                salesStatus.hidden = false;
-                console.error("Data penjualan gagal dimuat:", error);
-            }
-        }
-        perbaruiDashboard();
-        window.addEventListener("storage", event => {
-            if (event.key === SALES_KEY) perbaruiDashboard();
-        });
     </script>
 </body>
 </html>
